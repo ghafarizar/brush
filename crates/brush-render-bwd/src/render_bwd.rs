@@ -1,4 +1,4 @@
-use brush_cube::{MainBackendBase, calc_cube_count_1d};
+use brush_cube::{MainBackendBase, MainRuntime, calc_cube_count_1d};
 use brush_render::gaussian_splats::SplatRenderMode;
 use brush_render::kernels::types::RasterizeUniformsLaunch;
 use brush_render::sh::sh_coeffs_for_degree;
@@ -11,7 +11,6 @@ use burn_cubecl::cubecl::CubeDim;
 use burn_cubecl::cubecl::features::AtomicUsage;
 use burn_cubecl::cubecl::ir::{ElemType, FloatKind, Type};
 use burn_cubecl::kernel::into_contiguous;
-use burn_wgpu::WgpuRuntime;
 use glam::{Vec3, uvec2};
 
 use crate::burn_glue::{RasterizeGrads, SplatBwdOps, SplatGrads};
@@ -69,7 +68,7 @@ impl SplatBwdOps<Self> for MainBackendBase {
                 CasAtomicAdd, HfAtomicAdd, rasterize_backwards_kernel,
             };
             if hard_floats {
-                rasterize_backwards_kernel::launch::<HfAtomicAdd, WgpuRuntime>(
+                rasterize_backwards_kernel::launch::<HfAtomicAdd, MainRuntime>(
                     &client,
                     cube_count,
                     cube_dim,
@@ -83,7 +82,7 @@ impl SplatBwdOps<Self> for MainBackendBase {
                     smooth_cutoff,
                 );
             } else {
-                rasterize_backwards_kernel::launch::<CasAtomicAdd, WgpuRuntime>(
+                rasterize_backwards_kernel::launch::<CasAtomicAdd, MainRuntime>(
                     &client,
                     cube_count,
                     cube_dim,
@@ -144,7 +143,7 @@ impl SplatBwdOps<Self> for MainBackendBase {
         let uniforms = project_uniforms.to_launch_object();
 
         tracing::trace_span!("ProjectBackwards").in_scope(|| {
-            kernels::project_backwards::project_backwards_kernel::launch::<WgpuRuntime>(
+            kernels::project_backwards::project_backwards_kernel::launch::<MainRuntime>(
                 &client,
                 calc_cube_count_1d(num_visible, kernels::project_backwards::WG_SIZE),
                 CubeDim::new_1d(kernels::project_backwards::WG_SIZE),

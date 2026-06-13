@@ -2,7 +2,6 @@ use std::vec;
 
 use brush_render::gaussian_splats::Splats;
 use brush_render::sh::sh_coeffs_for_degree;
-use burn::tensor::Transaction;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 use serde_ply::{SerializeError, SerializeOptions};
@@ -80,21 +79,34 @@ struct DynamicPly {
 }
 
 async fn read_splat_data(splats: Splats) -> Result<DynamicPly, ExportError> {
-    let data = Transaction::default()
-        .register(splats.transforms.val())
-        .register(splats.raw_opacities.val())
-        .register(splats.sh_coeffs.val().permute([0, 2, 1])) // Permute to inria format ([n, channel, coeffs]).
-        .execute_async()
+    // Use independent readbacks instead of a batched transaction. The batched
+    // path is fine on WGPU, but headless CUDA has shown export-only failures
+    // after successful training; single-tensor `into_data_async()` already
+    // works throughout training/refine/eval and is cheap enough at export time.
+    let transforms: Vec<f32> = splats
+        .transforms
+        .val()
+        .into_data_async()
         .await
-        .map_err(|_fetch| ExportError::FetchFailed)?;
-
-    let vecs: Vec<Vec<f32>> = data
-        .into_iter()
-        .map(|x| x.into_vec().map_err(|_convert| ExportError::DataConversion))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let [transforms, raw_opacities, sh_coeffs]: [Vec<f32>; 3] = vecs
-        .try_into()
+        .map_err(|_fetch| ExportError::FetchFailed)?
+        .into_vec()
+        .map_err(|_convert| ExportError::DataConversion)?;
+    let raw_opacities: Vec<f32> = splats
+        .raw_opacities
+        .val()
+        .into_data_async()
+        .await
+        .map_err(|_fetch| ExportError::FetchFailed)?
+        .into_vec()
+        .map_err(|_convert| ExportError::DataConversion)?;
+    let sh_coeffs: Vec<f32> = splats
+        .sh_coeffs
+        .val()
+        .permute([0, 2, 1]) // Permute to inria format ([n, channel, coeffs]).
+        .into_data_async()
+        .await
+        .map_err(|_fetch| ExportError::FetchFailed)?
+        .into_vec()
         .map_err(|_convert| ExportError::DataConversion)?;
 
     let sh_coeffs_num = sh_coeffs_for_degree(splats.sh_degree()) as usize;

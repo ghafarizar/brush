@@ -8,13 +8,14 @@ use crate::{
     stats::RefineRecord,
 };
 
+use brush_cube::MainBackendBase;
 use brush_dataset::scene::SceneBatch;
 use brush_loss::{ImageLossConfig, image_loss};
+use brush_render::burn_glue::unwrap_wgpu_float;
 use brush_render::gaussian_splats::Splats;
 use brush_render::{AlphaMode, bounding_box::BoundingBox, sh::sh_coeffs_for_degree};
 use brush_render_bwd::render_splats;
 use burn::{
-    backend::wgpu::{AutoCompiler, WgpuDevice, WgpuRuntime},
     lr_scheduler::{
         LrScheduler,
         exponential::{ExponentialLrScheduler, ExponentialLrSchedulerConfig},
@@ -27,7 +28,6 @@ use burn::{
     },
 };
 
-use burn_cubecl::cubecl::Runtime;
 use hashbrown::{HashMap, HashSet};
 use tracing::{Instrument, trace_span};
 
@@ -358,8 +358,12 @@ impl SplatTrainer {
 
     pub async fn refine(&mut self, iter: u32, splats: Splats) -> (Splats, RefineStats) {
         let device = splats.device();
-        // `memory_cleanup` lives on the wgpu client, not on `Device`.
-        let client = WgpuRuntime::<AutoCompiler>::client(&WgpuDevice::default());
+        let transforms = unwrap_wgpu_float(splats.transforms.val());
+        let client = transforms.client.clone();
+        let cleanup_device = client
+            .resolve_tensor_float::<MainBackendBase>(transforms)
+            .device
+            .clone();
 
         let refiner = self
             .refine_record
@@ -510,7 +514,7 @@ impl SplatTrainer {
 
         // Update current bounds based on the splats.
         self.bounds = get_splat_bounds(splats.clone(), BOUND_PERCENTILE).await;
-        client.memory_cleanup();
+        <MainBackendBase as burn::backend::Backend>::memory_cleanup(&cleanup_device);
 
         let splat_count = splats.num_splats();
 

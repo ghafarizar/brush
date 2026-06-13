@@ -1,6 +1,6 @@
 #![allow(clippy::match_wildcard_for_single_variants)]
 
-use brush_cube::{MainBackend, MainBackendBase};
+use brush_cube::{MainBackend, MainBackendBase, MainRuntime};
 use brush_render::burn_glue::{
     AutodiffMain, unwrap_ad_wgpu_float, wrap_ad_wgpu_float, wrap_wgpu_float,
 };
@@ -21,7 +21,6 @@ use burn::{
             ops::{Backward, Ops, OpsKind},
         },
         tensor::{FloatTensor, IntTensor},
-        wgpu::WgpuRuntime,
     },
     module::Param,
     tensor::{DType, Shape, Tensor},
@@ -200,7 +199,7 @@ pub fn lift_to_autodiff<const D: usize>(t: Tensor<D>) -> Tensor<D> {
         }
         // Already autodiff — no-op.
         DispatchTensorKind::Autodiff(_) => Tensor::from_primitive(dispatch),
-        _ => panic!("expected Wgpu tensor to lift to autodiff"),
+        _ => panic!("expected main-backend tensor to lift to autodiff"),
     }
 }
 
@@ -364,10 +363,10 @@ impl SplatBwdOps<Self> for Fusion<MainBackendBase> {
             smooth_cutoff: bool,
         }
 
-        impl Operation<FusionCubeRuntime<WgpuRuntime>> for CustomOp {
+        impl Operation<FusionCubeRuntime<MainRuntime>> for CustomOp {
             fn execute(
                 &self,
-                h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<WgpuRuntime>>>,
+                h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<MainRuntime>>>,
             ) {
                 let (inputs, outputs) = self.desc.as_fixed();
 
@@ -455,10 +454,10 @@ impl SplatBwdOps<Self> for Fusion<MainBackendBase> {
             project_uniforms: ProjectUniforms,
         }
 
-        impl Operation<FusionCubeRuntime<WgpuRuntime>> for CustomOp {
+        impl Operation<FusionCubeRuntime<MainRuntime>> for CustomOp {
             fn execute(
                 &self,
-                h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<WgpuRuntime>>>,
+                h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<MainRuntime>>>,
             ) {
                 let (inputs, outputs) = self.desc.as_fixed();
 

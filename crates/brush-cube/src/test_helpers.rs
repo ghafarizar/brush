@@ -1,10 +1,10 @@
-use burn_wgpu::WgpuDevice;
+use crate::MainDevice;
 
 /// Initialize and return the default GPU device for tests.
 ///
 /// On native, the device initializes lazily, so this just returns it.
-pub async fn test_device() -> WgpuDevice {
-    #[cfg(target_family = "wasm")]
+pub async fn test_device() -> MainDevice {
+    #[cfg(all(not(feature = "backend-cuda"), target_family = "wasm"))]
     {
         use std::sync::Once;
         static INIT: Once = Once::new();
@@ -15,8 +15,9 @@ pub async fn test_device() -> WgpuDevice {
             console_error_panic_hook::set_once();
             wasm_logger::init(wasm_logger::Config::new(log::Level::Warn));
 
+            let device = MainDevice::default();
             let setup = burn_wgpu::init_setup_async::<burn_wgpu::graphics::AutoGraphicsApi>(
-                &WgpuDevice::DefaultDevice,
+                &device,
                 burn_wgpu::RuntimeOptions {
                     tasks_max: 64,
                     memory_config: burn_wgpu::MemoryConfiguration::ExclusivePages,
@@ -44,5 +45,5 @@ pub async fn test_device() -> WgpuDevice {
             );
         }
     }
-    WgpuDevice::DefaultDevice
+    MainDevice::default()
 }

@@ -19,13 +19,29 @@
 
 mod host;
 pub mod test_helpers;
-use burn_wgpu::CubeBackend;
+use burn_cubecl::CubeBackend;
+
+#[cfg(feature = "backend-cuda")]
+use burn_cuda::Cuda;
+#[cfg(not(feature = "backend-cuda"))]
 use burn_wgpu::Wgpu;
-use burn_wgpu::WgpuRuntime;
+
+#[cfg(feature = "backend-cuda")]
+pub use burn_cuda::CudaDevice as MainDevice;
+#[cfg(not(feature = "backend-cuda"))]
+pub use burn_wgpu::WgpuDevice as MainDevice;
+
+#[cfg(feature = "backend-cuda")]
+pub type MainRuntime = burn_cubecl::cubecl::cuda::CudaRuntime;
+#[cfg(not(feature = "backend-cuda"))]
+pub type MainRuntime = burn_wgpu::WgpuRuntime<burn_wgpu::AutoCompiler>;
 pub use host::*;
 
+#[cfg(feature = "backend-cuda")]
+pub type MainBackend = Cuda;
+#[cfg(not(feature = "backend-cuda"))]
 pub type MainBackend = Wgpu;
-pub type MainBackendBase = CubeBackend<WgpuRuntime>;
+pub type MainBackendBase = CubeBackend<MainRuntime>;
 
 use burn_cubecl::cubecl;
 use burn_cubecl::cubecl::cube;

@@ -1,6 +1,6 @@
 #![allow(clippy::match_wildcard_for_single_variants)]
 
-use brush_cube::{MainBackend, MainBackendBase};
+use brush_cube::{MainBackend, MainBackendBase, MainRuntime};
 use burn::backend::{
     Autodiff, BackendTensor, CheckpointingStrategy, DispatchTensor, DispatchTensorKind,
     TensorMetadata,
@@ -14,7 +14,6 @@ use burn_fusion::{
     stream::{Operation, StreamId},
 };
 use burn_ir::{CustomOpIr, HandleContainer, OperationIr, OperationOutput, TensorIr};
-use burn_wgpu::WgpuRuntime;
 use glam::Vec3;
 
 use crate::{
@@ -162,10 +161,10 @@ pub fn detach_autodiff_int<const D: usize>(t: Tensor<D, Int>) -> Tensor<D, Int> 
     })
 }
 
-/// Resolve a `Tensor<D>` on a Wgpu device down to the underlying
-/// `CubeTensor<WgpuRuntime>`, draining any pending fusion ops. Useful for
+/// Resolve a `Tensor<D>` on the selected main backend down to the underlying
+/// `CubeTensor`, draining any pending fusion ops. Useful for
 /// direct GPU resource access (e.g. binding the buffer into a wgpu pipeline).
-pub fn resolve_to_cube_float<const D: usize>(tensor: Tensor<D>) -> CubeTensor<WgpuRuntime> {
+pub fn resolve_to_cube_float<const D: usize>(tensor: Tensor<D>) -> CubeTensor<MainRuntime> {
     let fusion = unwrap_wgpu_float(tensor);
     let client = fusion.client.clone();
     client.resolve_tensor_float::<MainBackendBase>(fusion)
@@ -222,10 +221,10 @@ impl SplatOps<Self> for Fusion<MainBackendBase> {
             global_from_compact_gid: IntTensor<MainBackendBase>,
         }
 
-        impl Operation<FusionCubeRuntime<WgpuRuntime>> for BindOp {
+        impl Operation<FusionCubeRuntime<MainRuntime>> for BindOp {
             fn execute(
                 &self,
-                h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<WgpuRuntime>>>,
+                h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<MainRuntime>>>,
             ) {
                 let (_, outputs) = self.desc.as_fixed::<0, 7>();
                 let [

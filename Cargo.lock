@@ -986,6 +986,7 @@ version = "0.3.0"
 dependencies = [
  "burn",
  "burn-cubecl",
+ "burn-cuda",
  "burn-wgpu",
  "bytemuck",
  "console_error_panic_hook",
@@ -1081,6 +1082,7 @@ dependencies = [
  "anyhow",
  "async-fn-stream",
  "brush-async",
+ "brush-cube",
  "brush-dataset",
  "brush-render",
  "brush-render-bwd",
@@ -1293,6 +1295,7 @@ source = "git+https://github.com/tracel-ai/burn?branch=main#08a12343fd5271401b25
 dependencies = [
  "burn-autodiff",
  "burn-core",
+ "burn-cuda",
  "burn-nn",
  "burn-optim",
  "burn-std",

@@ -1,14 +1,14 @@
 mod kernels;
 
+use brush_cube::MainRuntime;
 use brush_cube::calc_cube_count_1d;
 use brush_cube::create_tensor;
 use burn::backend::TensorMetadata;
 use burn_cubecl::cubecl::CubeDim;
-use burn_wgpu::CubeTensor;
-use burn_wgpu::WgpuRuntime;
+use burn_cubecl::tensor::CubeTensor;
 use kernels::THREADS_PER_GROUP;
 
-pub fn prefix_sum(input: CubeTensor<WgpuRuntime>) -> CubeTensor<WgpuRuntime> {
+pub fn prefix_sum(input: CubeTensor<MainRuntime>) -> CubeTensor<MainRuntime> {
     assert!(input.is_contiguous(), "Please ensure input is contiguous");
 
     let num = input.shape()[0];
@@ -17,7 +17,7 @@ pub fn prefix_sum(input: CubeTensor<WgpuRuntime>) -> CubeTensor<WgpuRuntime> {
 
     let cube_dim = CubeDim::new_1d(THREADS_PER_GROUP as u32);
 
-    kernels::prefix_sum_scan_kernel::launch::<WgpuRuntime>(
+    kernels::prefix_sum_scan_kernel::launch::<MainRuntime>(
         &client,
         calc_cube_count_1d(num as u32, THREADS_PER_GROUP as u32),
         cube_dim,
@@ -38,7 +38,7 @@ pub fn prefix_sum(input: CubeTensor<WgpuRuntime>) -> CubeTensor<WgpuRuntime> {
         work_size.push(work_sz);
     }
 
-    kernels::prefix_sum_scan_sums_kernel::launch::<WgpuRuntime>(
+    kernels::prefix_sum_scan_sums_kernel::launch::<MainRuntime>(
         &client,
         calc_cube_count_1d(work_size[0] as u32, THREADS_PER_GROUP as u32),
         cube_dim,
@@ -47,7 +47,7 @@ pub fn prefix_sum(input: CubeTensor<WgpuRuntime>) -> CubeTensor<WgpuRuntime> {
     );
 
     for l in 0..(group_buffer.len() - 1) {
-        kernels::prefix_sum_scan_sums_kernel::launch::<WgpuRuntime>(
+        kernels::prefix_sum_scan_sums_kernel::launch::<MainRuntime>(
             &client,
             calc_cube_count_1d(work_size[l + 1] as u32, THREADS_PER_GROUP as u32),
             cube_dim,
@@ -59,7 +59,7 @@ pub fn prefix_sum(input: CubeTensor<WgpuRuntime>) -> CubeTensor<WgpuRuntime> {
     for l in (1..group_buffer.len()).rev() {
         let work_sz = work_size[l - 1];
 
-        kernels::prefix_sum_add_scanned_sums_kernel::launch::<WgpuRuntime>(
+        kernels::prefix_sum_add_scanned_sums_kernel::launch::<MainRuntime>(
             &client,
             calc_cube_count_1d(work_sz as u32, THREADS_PER_GROUP as u32),
             cube_dim,
@@ -68,7 +68,7 @@ pub fn prefix_sum(input: CubeTensor<WgpuRuntime>) -> CubeTensor<WgpuRuntime> {
         );
     }
 
-    kernels::prefix_sum_add_scanned_sums_kernel::launch::<WgpuRuntime>(
+    kernels::prefix_sum_add_scanned_sums_kernel::launch::<MainRuntime>(
         &client,
         calc_cube_count_1d(
             (work_size[0] * THREADS_PER_GROUP) as u32,

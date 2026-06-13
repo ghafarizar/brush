@@ -14,7 +14,7 @@
 //! Backward recomputes SSIM partials inline so no per-pixel state survives
 //! across the autograd tape.
 
-use brush_cube::{MainBackend, MainBackendBase};
+use brush_cube::{MainBackend, MainBackendBase, MainRuntime};
 use brush_render::burn_glue::{
     AutodiffMain, unwrap_ad_wgpu_float, unwrap_ad_wgpu_int, unwrap_wgpu_float, unwrap_wgpu_int,
     wrap_ad_wgpu_float, wrap_wgpu_float,
@@ -28,7 +28,6 @@ use burn::{
             ops::{Backward, Ops, OpsKind},
         },
         tensor::{FloatTensor, IntTensor},
-        wgpu::WgpuRuntime,
     },
     tensor::{DType, Int, Shape, Tensor},
 };
@@ -755,14 +754,14 @@ impl<F> std::fmt::Debug for ClosureOp<F> {
     }
 }
 
-impl<F> Operation<FusionCubeRuntime<WgpuRuntime>> for ClosureOp<F>
+impl<F> Operation<FusionCubeRuntime<MainRuntime>> for ClosureOp<F>
 where
-    F: Fn(&CustomOpIr, &mut HandleContainer<FusionHandle<FusionCubeRuntime<WgpuRuntime>>>)
+    F: Fn(&CustomOpIr, &mut HandleContainer<FusionHandle<FusionCubeRuntime<MainRuntime>>>)
         + Send
         + Sync
         + 'static,
 {
-    fn execute(&self, h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<WgpuRuntime>>>) {
+    fn execute(&self, h: &mut HandleContainer<FusionHandle<FusionCubeRuntime<MainRuntime>>>) {
         (self.op)(&self.desc, h);
     }
 }
@@ -773,13 +772,13 @@ where
 /// when fusion eventually executes the queued op.
 fn dispatch_custom<const N: usize, F>(
     name: &'static str,
-    inputs: [burn_fusion::FusionTensor<FusionCubeRuntime<WgpuRuntime>>; N],
+    inputs: [burn_fusion::FusionTensor<FusionCubeRuntime<MainRuntime>>; N],
     out_shape: Shape,
     out_dtype: DType,
     op: F,
-) -> burn_fusion::FusionTensor<FusionCubeRuntime<WgpuRuntime>>
+) -> burn_fusion::FusionTensor<FusionCubeRuntime<MainRuntime>>
 where
-    F: Fn(&CustomOpIr, &mut HandleContainer<FusionHandle<FusionCubeRuntime<WgpuRuntime>>>)
+    F: Fn(&CustomOpIr, &mut HandleContainer<FusionHandle<FusionCubeRuntime<MainRuntime>>>)
         + Send
         + Sync
         + 'static,

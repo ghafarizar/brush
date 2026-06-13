@@ -29,6 +29,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [features]
 debug-validation = []
+backend-cuda = ["brush-cube/backend-cuda", "burn/cuda"]
 
 # Force the WebGPU backend on every platform. We previously used Vulkan
 # on Linux/Windows and Metal on macOS, but both produced random crashes

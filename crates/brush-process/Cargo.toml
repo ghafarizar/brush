@@ -8,8 +8,15 @@ license.workspace = true
 
 [features]
 debug-validation = ["brush-train/debug-validation"]
+backend-cuda = [
+    "brush-render/backend-cuda",
+    "brush-render-bwd/backend-cuda",
+    "brush-train/backend-cuda",
+    "burn/cuda",
+]
 
 [dependencies]
+brush-cube.path = "../brush-cube"
 brush-render.path = "../brush-render"
 brush-render-bwd.path = "../brush-render-bwd"
 brush-vfs.path = "../brush-vfs"

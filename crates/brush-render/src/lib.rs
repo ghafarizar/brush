@@ -41,6 +41,14 @@ macro_rules! wgpu_kind {
     };
 }
 
+#[cfg(feature = "backend-cuda")]
+#[macro_export]
+#[doc(hidden)]
+macro_rules! __wgpu_kind {
+    ($($t:tt)*) => { ::burn::backend::DispatchTensorKind::Cuda($($t)*) };
+}
+
+#[cfg(not(feature = "backend-cuda"))]
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __wgpu_kind {

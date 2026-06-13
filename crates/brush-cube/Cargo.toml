@@ -5,9 +5,13 @@ version.workspace = true
 readme.workspace = true
 license.workspace = true
 
+[features]
+backend-cuda = ["dep:burn-cuda"]
+
 [dependencies]
 burn.workspace = true
 burn-cubecl.workspace = true
+burn-cuda = { workspace = true, optional = true }
 burn-wgpu.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 log.workspace = true

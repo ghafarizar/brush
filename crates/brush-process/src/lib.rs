@@ -6,23 +6,26 @@ pub mod train_stream;
 
 pub use brush_vfs::DataSource;
 
-use burn_wgpu::{
-    AutoCompiler, RuntimeOptions, WgpuDevice,
-    graphics::{AutoGraphicsApi, GraphicsApi},
-};
-use wgpu::{Adapter, Device, Queue};
-
 use std::future::Future;
 use std::pin::{Pin, pin};
 
 use anyhow::Error;
 use async_fn_stream::{TryStreamEmitter, try_fn_stream};
+use brush_cube::{MainDevice, MainRuntime};
 use brush_render::gaussian_splats::{SplatRenderMode, Splats};
 use brush_vfs::SendNotWasm;
 use burn_cubecl::cubecl::Runtime;
-use burn_wgpu::WgpuRuntime;
 use tokio_stream::{Stream, StreamExt};
 
+#[cfg(not(feature = "backend-cuda"))]
+use burn_wgpu::{
+    RuntimeOptions,
+    graphics::{AutoGraphicsApi, GraphicsApi},
+};
+#[cfg(not(feature = "backend-cuda"))]
+use wgpu::{Adapter, Device, Queue};
+
+#[cfg(not(feature = "backend-cuda"))]
 fn burn_options() -> RuntimeOptions {
     RuntimeOptions {
         tasks_max: 64,
@@ -30,18 +33,29 @@ fn burn_options() -> RuntimeOptions {
     }
 }
 
-pub async fn burn_init_setup() -> WgpuDevice {
-    burn_wgpu::init_setup_async::<AutoGraphicsApi>(&WgpuDevice::DefaultDevice, burn_options())
-        .await;
-    connect_device(WgpuDevice::DefaultDevice);
-    WgpuDevice::DefaultDevice
+pub async fn burn_init_setup() -> MainDevice {
+    #[cfg(not(feature = "backend-cuda"))]
+    {
+        let device = MainDevice::default();
+        burn_wgpu::init_setup_async::<AutoGraphicsApi>(&device, burn_options()).await;
+        connect_device(device.clone());
+        return device;
+    }
+
+    #[cfg(feature = "backend-cuda")]
+    {
+        let device = MainDevice::default();
+        connect_device(device.clone());
+        return device;
+    }
 }
 
 /// Initialize Burn with a wgpu setup the host already owns. Useful when
 /// integrating with an existing wgpu/WebGPU application that wants to share
 /// its device with Brush so tensor buffers can flow back into the host's
 /// render pipeline without copies.
-pub fn burn_init_device(adapter: Adapter, device: Device, queue: Queue) -> WgpuDevice {
+#[cfg(not(feature = "backend-cuda"))]
+pub fn burn_init_device(adapter: Adapter, device: Device, queue: Queue) -> MainDevice {
     let setup = burn_wgpu::WgpuSetup {
         instance: wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), // unused... need to fix this in Burn.
         adapter,
@@ -75,16 +89,16 @@ pub(crate) type Emitter = TryStreamEmitter<ProcessMessage, Error>;
 
 use tokio::sync::SetOnce;
 
-static DEVICE: SetOnce<WgpuDevice> = SetOnce::const_new();
+static DEVICE: SetOnce<MainDevice> = SetOnce::const_new();
 
-pub(crate) fn connect_device(device: WgpuDevice) {
+pub(crate) fn connect_device(device: MainDevice) {
     // Idempotent: a JS host can call `init()` and `init_existing()`, or a
     // dev-mode double-mount can re-run setup. Re-registering the same device
     // is fine; we only care that *some* device wins the race.
     let _ = DEVICE.set(device);
 }
 
-pub async fn wait_for_device() -> &'static WgpuDevice {
+pub async fn wait_for_device() -> &'static MainDevice {
     DEVICE.wait().await
 }
 
@@ -176,11 +190,11 @@ async fn run_process<
         .await;
 
     if !is_training {
-        let wgpu_device = wait_for_device().await;
-        let device: burn::tensor::Device = wgpu_device.clone().into();
+        let main_device = wait_for_device().await;
+        let device: burn::tensor::Device = main_device.clone().into();
         let mut paths: Vec<_> = vfs.file_paths().collect();
         alphanumeric_sort::sort_path_slice(&mut paths);
-        let client = WgpuRuntime::<AutoCompiler>::client(wgpu_device);
+        let client = MainRuntime::client(main_device);
         let total_frames = paths.len() as u32;
 
         for (frame, path) in paths.iter().enumerate() {

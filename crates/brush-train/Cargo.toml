@@ -7,8 +7,16 @@ license.workspace = true
 
 [features]
 debug-validation = ["brush-render-bwd/debug-validation"]
+backend-cuda = [
+    "brush-cube/backend-cuda",
+    "brush-render/backend-cuda",
+    "brush-render-bwd/backend-cuda",
+    "brush-loss/backend-cuda",
+    "burn/cuda",
+]
 
 [dependencies]
+brush-cube.path = "../brush-cube"
 brush-render.path = "../brush-render"
 brush-dataset.path = "../brush-dataset"
 brush-render-bwd.path = "../brush-render-bwd"
@@ -33,7 +41,6 @@ burn = { workspace = true, features = ["autodiff"] }
 burn-cubecl.workspace = true
 
 [dev-dependencies]
-brush-cube = { path = "../brush-cube" }
 tokio = { workspace = true, features = ["macros", "rt"] }
 wasm-bindgen-test = "0.3"
 

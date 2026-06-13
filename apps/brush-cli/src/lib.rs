@@ -8,10 +8,11 @@ use brush_process::config::TrainStreamConfig;
 use brush_process::message::ProcessMessage;
 use brush_process::message::TrainMessage;
 
-use clap::{Error, Parser, builder::ArgPredicate, error::ErrorKind};
+use clap::{ArgAction, Error, Parser, builder::ArgPredicate, error::ErrorKind};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use indicatif_log_bridge::LogWrapper;
-use std::time::Duration;
+use std::io::IsTerminal;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_stream::StreamExt;
 use tracing::trace_span;
@@ -36,6 +37,14 @@ pub struct Cli {
     )]
     pub with_viewer: bool,
 
+    #[arg(
+        short,
+        long,
+        action = ArgAction::Count,
+        help = "Increase log detail. Non-interactive runs automatically switch to line-based progress logging."
+    )]
+    pub verbose: u8,
+
     #[clap(flatten)]
     pub train_stream: TrainStreamConfig,
 }
@@ -52,47 +61,162 @@ impl Cli {
     }
 }
 
-/// Run the CLI: pin the trainer stream to a dedicated [`Actor`] thread,
-/// drive the indicatif UI on the main task.
-pub async fn run_cli_ui(
-    mut process: RunningProcess,
-    #[allow(unused)] train_stream_config: TrainStreamConfig,
-) -> Result<(), anyhow::Error> {
-    // Pump the trainer stream from a dedicated Actor thread; the
-    // indicatif UI loop below consumes its output on the main task.
-    let (tx, mut messages) = mpsc::unbounded_channel();
-    let trainer = Actor::new("cli-trainer");
-    trainer
-        .run(move || async move {
-            while let Some(msg) = process.stream.next().await {
-                if tx.send(msg).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OutputMode {
+    Interactive,
+    Plain,
+}
 
-    // Hold the actor for the lifetime of the UI loop; dropping it
-    // would kill the pump.
-    let _trainer = trainer;
+struct InteractiveUi {
+    main_spinner: ProgressBar,
+    stats_spinner: ProgressBar,
+    train_progress: ProgressBar,
+    eval_spinner: ProgressBar,
+}
 
-    // Initialize the logger with indicatif integration to prevent
-    // progress bars from clobbering log output.
-    let sp = {
-        let mut builder = env_logger::builder();
-        builder.target(env_logger::Target::Stdout);
-        let logger = builder.build();
-        let level = logger.filter();
-        let multi = MultiProgress::new();
+#[derive(Default)]
+struct PlainProgressState {
+    last_splat_count: Option<u32>,
+    last_progress_iter: Option<u32>,
+    last_progress_at: Option<Instant>,
+    last_lod_progress: Option<(u32, u32)>,
+}
 
-        LogWrapper::new(multi.clone(), logger)
-            .try_init()
-            .expect("Failed to initialize logger");
-        log::set_max_level(level);
+fn choose_output_mode(verbose: u8) -> OutputMode {
+    if verbose > 0 || !std::io::stdout().is_terminal() {
+        OutputMode::Plain
+    } else {
+        OutputMode::Interactive
+    }
+}
 
-        multi
+fn default_log_level(output_mode: OutputMode, verbose: u8) -> &'static str {
+    match verbose {
+        0 if output_mode == OutputMode::Interactive => "warn",
+        0 | 1 => "info",
+        2 => "debug",
+        _ => "trace",
+    }
+}
+
+fn progress_log_interval(total_iters: u32, verbose: u8) -> u32 {
+    if verbose > 0 {
+        25
+    } else {
+        (total_iters / 200).clamp(100, 1000)
+    }
+}
+
+fn should_log_progress(
+    state: &PlainProgressState,
+    iter: u32,
+    total_iters: u32,
+    lod_progress: Option<(u32, u32)>,
+    verbose: u8,
+) -> bool {
+    let log_every_steps = progress_log_interval(total_iters, verbose);
+    let log_every_time = if verbose > 0 {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(10)
     };
 
+    if iter >= total_iters
+        || state.last_progress_at.is_none()
+        || state.last_lod_progress != lod_progress
+    {
+        return true;
+    }
+
+    if iter.saturating_sub(state.last_progress_iter.unwrap_or_default()) >= log_every_steps {
+        return true;
+    }
+
+    state
+        .last_progress_at
+        .is_some_and(|at| at.elapsed() >= log_every_time)
+}
+
+fn format_phase(lod_progress: Option<(u32, u32)>) -> String {
+    match lod_progress {
+        Some((lod, total_lods)) => format!("lod {lod}/{total_lods}"),
+        None => "train".to_owned(),
+    }
+}
+
+fn format_progress_message(
+    total_iters: u32,
+    start_iter: u32,
+    iter: u32,
+    total_elapsed: Duration,
+    lod_progress: Option<(u32, u32)>,
+    splat_count: Option<u32>,
+) -> String {
+    let progress_pct = if total_iters > 0 {
+        iter as f64 * 100.0 / total_iters as f64
+    } else {
+        0.0
+    };
+    let completed_this_run = iter.saturating_sub(start_iter);
+    let it_per_sec = if total_elapsed.as_secs_f64() > 0.0 {
+        completed_this_run as f64 / total_elapsed.as_secs_f64()
+    } else {
+        0.0
+    };
+    let eta = if it_per_sec > 0.0 {
+        Duration::from_secs_f64(total_iters.saturating_sub(iter) as f64 / it_per_sec)
+    } else {
+        Duration::from_secs(0)
+    };
+    let splat_suffix = splat_count
+        .map(|count| format!(" | splats {count}"))
+        .unwrap_or_default();
+
+    format!(
+        "progress {iter}/{total_iters} ({progress_pct:.1}%) | phase {} | elapsed {} | eta {} | {:.1} it/s{splat_suffix}",
+        format_phase(lod_progress),
+        humantime::format_duration(total_elapsed),
+        humantime::format_duration(eta),
+        it_per_sec,
+    )
+}
+
+fn log_train_config(config: &TrainStreamConfig) {
+    let train = &config.train_config;
+    let process = &config.process_config;
+    let lod_summary = if train.lod_levels > 0 {
+        format!(
+            ", {} lod levels x {} steps",
+            train.lod_levels, train.lod_refine_steps
+        )
+    } else {
+        String::new()
+    };
+
+    log::info!(
+        "Training config: {} total steps ({} base{}) | refine every {} | eval every {} | export every {} | max splats {} | sh degree {} | seed {} | export path {}/{}",
+        train.total_iters(),
+        train.total_train_iters,
+        lod_summary,
+        train.refine_every,
+        process.eval_every,
+        process.export_every,
+        train.max_splats,
+        config.model_config.sh_degree,
+        process.seed,
+        process.export_path,
+        process.export_name,
+    );
+
+    if process.start_iter > 0 {
+        log::info!("Resuming training from iteration {}", process.start_iter);
+    }
+}
+
+fn build_interactive_ui(
+    sp: &MultiProgress,
+    train_stream_config: &TrainStreamConfig,
+) -> InteractiveUi {
     let main_spinner = ProgressBar::new_spinner().with_style(
         ProgressStyle::with_template("{spinner:.blue} {msg}")
             .expect("Invalid indacitif config")
@@ -151,10 +275,73 @@ pub async fn run_cli_ui(
         ),
     );
 
-    eval_spinner.set_message("waiting for dataset...");
-
     let stats_spinner = sp.add(stats_spinner);
-    stats_spinner.set_message("Starting up");
+
+    InteractiveUi {
+        main_spinner,
+        stats_spinner,
+        train_progress,
+        eval_spinner,
+    }
+}
+
+/// Run the CLI: pin the trainer stream to a dedicated [`Actor`] thread,
+/// drive the indicatif UI on the main task.
+pub async fn run_cli_ui(
+    mut process: RunningProcess,
+    #[allow(unused)] train_stream_config: TrainStreamConfig,
+    verbose: u8,
+) -> Result<(), anyhow::Error> {
+    let output_mode = choose_output_mode(verbose);
+
+    // Initialize the logger with indicatif integration to prevent
+    // progress bars from clobbering log output.
+    let sp = {
+        let default_log_level = default_log_level(output_mode, verbose);
+        let mut builder = env_logger::Builder::from_env(
+            env_logger::Env::default().default_filter_or(default_log_level),
+        );
+        builder.target(env_logger::Target::Stdout);
+        let logger = builder.build();
+        let level = logger.filter();
+        let multi = MultiProgress::new();
+
+        LogWrapper::new(multi.clone(), logger)
+            .try_init()
+            .expect("Failed to initialize logger");
+        log::set_max_level(level);
+
+        multi
+    };
+
+    // Pump the trainer stream from a dedicated Actor thread; the
+    // indicatif UI loop below consumes its output on the main task.
+    let (tx, mut messages) = mpsc::unbounded_channel();
+    let trainer = Actor::new("cli-trainer");
+    trainer
+        .run(move || async move {
+            while let Some(msg) = process.stream.next().await {
+                if tx.send(msg).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+    // Hold the actor for the lifetime of the UI loop; dropping it
+    // would kill the pump.
+    let _trainer = trainer;
+
+    let interactive = (output_mode == OutputMode::Interactive)
+        .then(|| build_interactive_ui(&sp, &train_stream_config));
+
+    if let Some(ui) = interactive.as_ref() {
+        ui.eval_spinner.set_message("waiting for dataset...");
+        ui.stats_spinner.set_message("Starting up");
+    } else {
+        log::info!("Plain log mode enabled for headless progress output");
+    }
+
     log::info!("Starting up");
 
     if cfg!(debug_assertions) {
@@ -164,6 +351,9 @@ pub async fn run_cli_ui(
 
     #[allow(unused_mut)]
     let mut duration = Duration::from_secs(0);
+    let total_iters = train_stream_config.train_config.total_iters();
+    let start_iter = train_stream_config.process_config.start_iter;
+    let mut plain_progress = PlainProgressState::default();
 
     while let Some(msg) = messages.recv().await {
         let _span = trace_span!("CLI UI").entered();
@@ -179,7 +369,9 @@ pub async fn run_cli_ui(
 
         match msg {
             ProcessMessage::NewProcess => {
-                main_spinner.set_message("Starting process...");
+                if let Some(ui) = interactive.as_ref() {
+                    ui.main_spinner.set_message("Starting process...");
+                }
             }
             ProcessMessage::StartLoading { name, training, .. } => {
                 if !training {
@@ -187,27 +379,39 @@ pub async fn run_cli_ui(
                     let _ = sp.println("❌ Only training is supported in the CLI (try passing --with-viewer to view a splat)");
                     break;
                 }
-                main_spinner.set_message(format!("Loading {name}..."));
+                if let Some(ui) = interactive.as_ref() {
+                    ui.main_spinner.set_message(format!("Loading {name}..."));
+                } else {
+                    log::info!("Loading {name}...");
+                }
             }
-            ProcessMessage::SplatsUpdated { .. } => {}
+            ProcessMessage::SplatsUpdated { num_splats, .. } => {
+                plain_progress.last_splat_count = Some(num_splats);
+            }
             ProcessMessage::TrainMessage(train) => match train {
-                TrainMessage::TrainConfig { .. } => {}
+                TrainMessage::TrainConfig { config } => {
+                    if output_mode == OutputMode::Plain {
+                        log_train_config(config.as_ref());
+                    }
+                }
                 TrainMessage::Dataset { dataset } => {
                     let train_views = dataset.train.views.len();
                     let eval_views = dataset.eval.as_ref().map_or(0, |v| v.views.len());
                     log::info!(
                         "Loaded dataset with {train_views} training, {eval_views} eval views",
                     );
-                    main_spinner.set_message(format!(
-                        "Loading dataset with {train_views} training, {eval_views} eval views",
-                    ));
-                    if eval_views > 0 {
-                        eval_spinner.set_message(format!(
-                            "evaluating {} views every {} steps",
-                            eval_views, train_stream_config.process_config.eval_every,
+                    if let Some(ui) = interactive.as_ref() {
+                        ui.main_spinner.set_message(format!(
+                            "Loading dataset with {train_views} training, {eval_views} eval views",
                         ));
-                    } else {
-                        eval_spinner.finish_and_clear();
+                        if eval_views > 0 {
+                            ui.eval_spinner.set_message(format!(
+                                "evaluating {} views every {} steps",
+                                eval_views, train_stream_config.process_config.eval_every,
+                            ));
+                        } else {
+                            ui.eval_spinner.finish_and_clear();
+                        }
                     }
                 }
                 TrainMessage::TrainStep {
@@ -216,12 +420,36 @@ pub async fn run_cli_ui(
                     lod_progress,
                     ..
                 } => {
-                    if let Some((lod, total_lods)) = lod_progress {
-                        main_spinner.set_message(format!("LOD {lod}/{total_lods}"));
-                    } else {
-                        main_spinner.set_message("Training");
+                    if let Some(ui) = interactive.as_ref() {
+                        if let Some((lod, total_lods)) = lod_progress {
+                            ui.main_spinner
+                                .set_message(format!("LOD {lod}/{total_lods}"));
+                        } else {
+                            ui.main_spinner.set_message("Training");
+                        }
+                        ui.train_progress.set_position(iter as u64);
+                    } else if should_log_progress(
+                        &plain_progress,
+                        iter,
+                        total_iters,
+                        lod_progress,
+                        verbose,
+                    ) {
+                        log::info!(
+                            "{}",
+                            format_progress_message(
+                                total_iters,
+                                start_iter,
+                                iter,
+                                total_elapsed,
+                                lod_progress,
+                                plain_progress.last_splat_count,
+                            )
+                        );
+                        plain_progress.last_progress_iter = Some(iter);
+                        plain_progress.last_progress_at = Some(Instant::now());
+                        plain_progress.last_lod_progress = lod_progress;
                     }
-                    train_progress.set_position(iter as u64);
                     duration = total_elapsed;
                 }
                 TrainMessage::RefineStep {
@@ -229,7 +457,11 @@ pub async fn run_cli_ui(
                     iter,
                     ..
                 } => {
-                    stats_spinner.set_message(format!("Current splat count {cur_splat_count}"));
+                    plain_progress.last_splat_count = Some(cur_splat_count);
+                    if let Some(ui) = interactive.as_ref() {
+                        ui.stats_spinner
+                            .set_message(format!("Current splat count {cur_splat_count}"));
+                    }
                     log::info!("Refine iter {iter}, {cur_splat_count} splats.");
                 }
                 TrainMessage::EvalResult {
@@ -239,16 +471,24 @@ pub async fn run_cli_ui(
                 } => {
                     log::info!("Eval iter {iter}: PSNR {avg_psnr}, ssim {avg_ssim}");
 
-                    eval_spinner.set_message(format!(
-                        "Eval iter {iter}: PSNR {avg_psnr}, ssim {avg_ssim}"
-                    ));
+                    if let Some(ui) = interactive.as_ref() {
+                        ui.eval_spinner.set_message(format!(
+                            "Eval iter {iter}: PSNR {avg_psnr}, ssim {avg_ssim}"
+                        ));
+                    }
                 }
-                TrainMessage::DoneTraining => {}
+                TrainMessage::DoneTraining => {
+                    if output_mode == OutputMode::Plain {
+                        log::info!("Training loop completed");
+                    }
+                }
             },
             ProcessMessage::DoneLoading => {
                 log::info!("Completed loading.");
-                main_spinner.set_message("Completed loading");
-                stats_spinner.set_message("Completed loading");
+                if let Some(ui) = interactive.as_ref() {
+                    ui.main_spinner.set_message("Completed loading");
+                    ui.stats_spinner.set_message("Completed loading");
+                }
             }
             ProcessMessage::Warning { error } => {
                 log::warn!("{error}");

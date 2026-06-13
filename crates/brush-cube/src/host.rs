@@ -1,5 +1,4 @@
 use burn::tensor::{DType, Scalar, Shape};
-use burn_wgpu::{AutoCompiler, WgpuDevice, WgpuRuntime};
 use bytemuck::Pod;
 
 pub use burn_cubecl::cubecl::prelude::KernelId;
@@ -13,7 +12,7 @@ use bytemuck::NoUninit;
 // Re-export bytemuck for use by generated code
 pub use bytemuck;
 
-use crate::MainBackendBase;
+use crate::{MainBackendBase, MainDevice, MainRuntime};
 
 /// Calculate workgroup count for a 1D dispatch, tiling into 2D if needed.
 /// Use this for kernels processing a 1D array of elements that may exceed 65535 workgroups.
@@ -40,10 +39,10 @@ pub fn calc_cube_count_3d(sizes: [u32; 3], workgroup_size: [u32; 3]) -> CubeCoun
 // Reserve a buffer from the client for the given shape.
 pub fn create_tensor<const D: usize>(
     shape: [usize; D],
-    device: &WgpuDevice,
+    device: &MainDevice,
     dtype: DType,
-) -> CubeTensor<WgpuRuntime> {
-    let client = WgpuRuntime::client(device);
+) -> CubeTensor<MainRuntime> {
+    let client = MainRuntime::client(device);
 
     let shape = Shape::from(shape.to_vec());
     let bufsize = shape.num_elements() * dtype.size();
@@ -69,10 +68,10 @@ pub fn create_tensor<const D: usize>(
 /// Upload a slice of POD data to the GPU as a 1D `CubeTensor`.
 pub fn create_tensor_from_slice<T: Pod>(
     data: &[T],
-    device: &WgpuDevice,
+    device: &MainDevice,
     dtype: DType,
-) -> CubeTensor<WgpuRuntime<AutoCompiler>> {
-    let client = WgpuRuntime::client(device);
+) -> CubeTensor<MainRuntime> {
+    let client = MainRuntime::client(device);
     let handle = client.create_from_slice(bytemuck::cast_slice(data));
     CubeTensor::new_contiguous(
         client,

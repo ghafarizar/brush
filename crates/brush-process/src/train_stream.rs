@@ -6,6 +6,7 @@ use crate::{
     wait_for_device,
 };
 use anyhow::Context;
+use brush_cube::MainRuntime;
 use brush_dataset::{load_dataset, scene::Scene, scene_loader::SceneLoader};
 use brush_render::gaussian_splats::{SplatRenderMode, Splats};
 use brush_rerun::visualize_tools::VisualizeTools;
@@ -20,7 +21,6 @@ use brush_train::{
 use brush_vfs::BrushVfs;
 use burn::module::AutodiffModule;
 use burn_cubecl::cubecl::Runtime;
-use burn_wgpu::{AutoCompiler, WgpuRuntime};
 use rand::SeedableRng;
 use std::{path::PathBuf, sync::Arc};
 
@@ -50,12 +50,12 @@ pub(crate) async fn train_stream(
     let process_config = &train_stream_config.process_config;
     log::info!("Using seed {}", process_config.seed);
 
-    let wgpu_device = wait_for_device().await;
+    let main_device = wait_for_device().await;
     // Splats live on the inner (non-autodiff) device between steps; each
     // training step lifts them via [`lift_splats_to_autodiff`] then strips
     // back via `.valid()`. Going through `Module::train()` would hit
     // burn-dispatch's `from_inner` checkpointing bug.
-    let device: burn::tensor::Device = wgpu_device.clone().into();
+    let device: burn::tensor::Device = main_device.clone().into();
     device.seed(process_config.seed);
     let mut rng = rand::rngs::StdRng::from_seed([process_config.seed as u8; 32]);
 
@@ -165,7 +165,7 @@ pub(crate) async fn train_stream(
     emitter.emit(ProcessMessage::DoneLoading).await;
 
     // Start with memory cleared out.
-    let client = WgpuRuntime::<AutoCompiler>::client(wgpu_device);
+    let client = MainRuntime::client(main_device);
     client.memory_cleanup();
 
     let mut eval_scene = dataset.eval;
@@ -196,6 +196,7 @@ pub(crate) async fn train_stream(
     let export_path = base_path.join(&export_path_str);
     // Normalize path components
     let export_path: PathBuf = export_path.components().collect();
+    log::info!("Resolved export path {}", export_path.display());
     let sh_degree = init_splats.sh_degree();
 
     let training_steps = train_stream_config.train_config.total_train_iters;
@@ -224,13 +225,24 @@ pub(crate) async fn train_stream(
                         .replace(".ply", &format!("_lod{current_lod}.ply"));
                     (lod_name, lod_refine_steps, lod_refine_steps)
                 };
+                let resolved_name = format_export_name(&name, exp_iter, exp_total);
+                let resolved_path = export_path.join(&resolved_name);
+                log::info!(
+                    "Exporting checkpoint at LOD boundary to {}",
+                    resolved_path.display()
+                );
                 let res =
                     export_checkpoint(splats.clone(), &export_path, &name, exp_iter, exp_total)
                         .await
                         .with_context(|| "Export at LOD boundary failed");
 
-                if let Err(error) = res {
-                    emitter.emit(ProcessMessage::Warning { error }).await;
+                match res {
+                    Ok(()) => {
+                        log::info!("Exported checkpoint to {}", resolved_path.display());
+                    }
+                    Err(error) => {
+                        emitter.emit(ProcessMessage::Warning { error }).await;
+                    }
                 }
             }
 
@@ -251,7 +263,7 @@ pub(crate) async fn train_stream(
             let after = splats.num_splats();
             log::info!("LOD {current_lod}/{lod_levels}: {before} -> {after} splats");
 
-            let client = WgpuRuntime::<AutoCompiler>::client(wgpu_device);
+            let client = MainRuntime::client(main_device);
             client.memory_cleanup();
 
             let cumulative_scale = (lod_img_pct as f32 / 100.0).powi(current_lod as i32);
@@ -372,13 +384,24 @@ pub(crate) async fn train_stream(
                         .replace(".ply", &format!("_lod{current_lod}.ply"));
                     (lod_name, lod_refine_steps, lod_refine_steps)
                 };
+                let resolved_name = format_export_name(&name, exp_iter, exp_total);
+                let resolved_path = export_path.join(&resolved_name);
+                log::info!(
+                    "Exporting checkpoint at iteration {iter} to {}",
+                    resolved_path.display()
+                );
                 let res =
                     export_checkpoint(splats.clone(), &export_path, &name, exp_iter, exp_total)
                         .await
                         .with_context(|| format!("Export at iteration {iter} failed"));
 
-                if let Err(error) = res {
-                    emitter.emit(ProcessMessage::Warning { error }).await;
+                match res {
+                    Ok(()) => {
+                        log::info!("Exported checkpoint to {}", resolved_path.display());
+                    }
+                    Err(error) => {
+                        emitter.emit(ProcessMessage::Warning { error }).await;
+                    }
                 }
             }
         }
@@ -405,7 +428,7 @@ pub(crate) async fn train_stream(
 
             visualize.log_memory(
                 iter,
-                &WgpuRuntime::<AutoCompiler>::client(wgpu_device).memory_usage_total()?,
+                &MainRuntime::client(main_device).memory_usage_total()?,
             )?;
             if refine.num_added > 0 {
                 visualize
@@ -530,6 +553,12 @@ async fn run_eval(
 // TODO: Want to support this on WASM somehow. Maybe have user pick a file once,
 // and write to it repeatedly?
 #[cfg(not(target_family = "wasm"))]
+fn format_export_name(export_name: &str, iter: u32, total_steps: u32) -> String {
+    let digits = ((total_steps as f64).log10().floor() as usize) + 1;
+    export_name.replace("{iter}", &format!("{iter:0digits$}"))
+}
+
+#[cfg(not(target_family = "wasm"))]
 async fn export_checkpoint(
     splats: Splats,
     export_path: &Path,
@@ -540,8 +569,7 @@ async fn export_checkpoint(
     tokio::fs::create_dir_all(&export_path)
         .await
         .with_context(|| format!("Creating export directory {}", export_path.display()))?;
-    let digits = ((total_steps as f64).log10().floor() as usize) + 1;
-    let export_name = export_name.replace("{iter}", &format!("{iter:0digits$}"));
+    let export_name = format_export_name(export_name, iter, total_steps);
     let splat_data = brush_serde::splat_to_ply(splats)
         .await
         .context("Serializing splat data")?;

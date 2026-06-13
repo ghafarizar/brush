@@ -5,6 +5,9 @@ version.workspace = true
 readme.workspace = true
 license.workspace = true
 
+[features]
+backend-cuda = ["brush-process/backend-cuda"]
+
 [lib]
 name = "brush_c"
 crate-type = ["cdylib", "rlib", "staticlib"]
