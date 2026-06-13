@@ -1229,7 +1229,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.2",
  "glam",
- "hashbrown 0.16.1",
+ "hashbrown 0.17.1",
  "image",
  "log",
  "lpips",
